@@ -1,337 +1,424 @@
+// Application shell: login / sign up, "My CVs" dashboard, editor flow.
 (function () {
   "use strict";
 
-  let selectedTheme = "classic";
-  let photoData = null;
-  let photoMimeType = null;
+  const $ = function (id) { return document.getElementById(id); };
+  const views = { auth: $("view-auth"), dashboard: $("view-dashboard"), editor: $("view-editor") };
 
-  const els = {
-    themeList: document.getElementById("theme-list"),
-    previewFrame: document.getElementById("preview-frame"),
-    statusMessage: document.getElementById("status-message"),
-    usePhoto: document.getElementById("usePhoto"),
-    photoUploadArea: document.getElementById("photo-upload-area"),
-    photoInput: document.getElementById("photoInput"),
-    photoPreview: document.getElementById("photoPreview"),
-    photoPreviewImg: document.getElementById("photoPreviewImg"),
-    removePhoto: document.getElementById("removePhoto"),
-    experienceList: document.getElementById("experience-list"),
-    educationList: document.getElementById("education-list"),
-    projectsList: document.getElementById("projects-list"),
-    experienceTemplate: document.getElementById("experience-template"),
-    educationTemplate: document.getElementById("education-template"),
-    projectTemplate: document.getElementById("project-template"),
+  const state = {
+    user: null,
+    cvId: null,        // null = a new CV that has not been saved yet
+    dirty: false,
+    themes: [],
+    themesLoaded: false,
   };
 
+  // ---------------- helpers ----------------
+  let toastTimer = null;
   function showStatus(message, type) {
-    els.statusMessage.textContent = message;
-    els.statusMessage.className = "status-message " + type;
-    els.statusMessage.classList.remove("hidden");
-    setTimeout(function () {
-      els.statusMessage.classList.add("hidden");
-    }, 5000);
+    const el = $("status-message");
+    el.textContent = message;
+    el.className = "status-message toast " + (type || "success");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.add("hidden"); }, 5000);
   }
 
-  function addEntryFromTemplate(listEl, templateEl) {
-    const clone = templateEl.content.cloneNode(true);
-    const card = clone.querySelector(".entry-card");
-    card.querySelector(".remove-entry").addEventListener("click", function () {
-      card.remove();
-    });
-    listEl.appendChild(clone);
+  function showView(name) {
+    Object.keys(views).forEach(function (key) { views[key].classList.toggle("hidden", key !== name); });
+    const loggedIn = !!state.user;
+    $("userBadge").classList.toggle("hidden", !loggedIn);
+    $("logoutBtn").classList.toggle("hidden", !loggedIn);
+    window.scrollTo(0, 0);
   }
 
-  function collectEntries(listEl, fieldMap) {
-    const entries = [];
-    listEl.querySelectorAll(".entry-card").forEach(function (card) {
-      const entry = [];
-      for (const key in fieldMap) {
-        const input = card.querySelector('[data-field="' + key + '"]');
-        const value = input ? input.value.trim() : "";
-        if (value) {
-          entry.push({ key: fieldMap[key], value: value });
-        }
-      }
-      if (entry.length > 0) {
-        entries.push(entry);
-      }
-    });
-    return entries;
+  function setError(id, message) {
+    const el = $(id);
+    el.textContent = message || "";
+    el.classList.toggle("hidden", !message);
   }
 
-  function buildDocumentJson() {
-    const fullName = document.getElementById("fullName").value.trim();
-    const jobTitle = document.getElementById("jobTitle").value.trim();
-    const summary = document.getElementById("summary").value.trim();
-    const skillsText = document.getElementById("skills").value.trim();
-
-    const personalFields = [];
-    const email = document.getElementById("email").value.trim();
-    const phone = document.getElementById("phone").value.trim();
-    const location = document.getElementById("location").value.trim();
-    const link = document.getElementById("link").value.trim();
-    if (email) personalFields.push({ key: "Email", value: email });
-    if (phone) personalFields.push({ key: "Phone", value: phone });
-    if (location) personalFields.push({ key: "Location", value: location });
-    if (link) personalFields.push({ key: "Link", value: link });
-
-    const sections = [];
-
-    if (personalFields.length > 0) {
-      sections.push({
-        type: "PERSONAL_INFO",
-        title: "Personal Information",
-        order: 0,
-        fields: personalFields,
-        entries: [],
-      });
-    }
-
-    if (summary) {
-      sections.push({
-        type: "SUMMARY",
-        title: "Professional Summary",
-        order: 1,
-        fields: [{ key: "", value: summary }],
-        entries: [],
-      });
-    }
-
-    const experienceEntries = collectEntries(els.experienceList, {
-      role: "Role",
-      company: "Company",
-      duration: "Duration",
-      details: "Details",
-    });
-    if (experienceEntries.length > 0) {
-      sections.push({
-        type: "WORK_EXPERIENCE",
-        title: "Work Experience",
-        order: 2,
-        fields: [],
-        entries: experienceEntries,
-      });
-    }
-
-    const educationEntries = collectEntries(els.educationList, {
-      degree: "Degree",
-      institution: "Institution",
-      year: "Year",
-      notes: "Notes",
-    });
-    if (educationEntries.length > 0) {
-      sections.push({
-        type: "EDUCATION",
-        title: "Education",
-        order: 3,
-        fields: [],
-        entries: educationEntries,
-      });
-    }
-
-    if (skillsText) {
-      const skillLines = skillsText.split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
-      sections.push({
-        type: "SKILLS",
-        title: "Skills",
-        order: 4,
-        fields: skillLines.map(function (skill) { return { key: "", value: skill }; }),
-        entries: [],
-      });
-    }
-
-    const projectEntries = collectEntries(els.projectsList, {
-      project: "Project",
-      stack: "Stack",
-      details: "Details",
-    });
-    if (projectEntries.length > 0) {
-      sections.push({
-        type: "PROJECTS",
-        title: "Projects",
-        order: 5,
-        fields: [],
-        entries: projectEntries,
-      });
-    }
-
-    const doc = {
-      fullName: fullName || "Untitled Candidate",
-      jobTitle: jobTitle,
-      photo: null,
-      sections: sections,
-    };
-
-    if (els.usePhoto.checked && photoData) {
-      doc.photo = {
-        mimeType: photoMimeType || "image/jpeg",
-        data: photoData,
-      };
-    }
-
-    return doc;
+  function setDirty(value) {
+    state.dirty = value;
+    $("dirtyBadge").classList.toggle("hidden", !value);
   }
 
-  async function apiPost(path, body) {
-    const response = await fetch(API_BASE_URL + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    return response.json();
+  function formatDate(iso) {
+    const d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   }
 
-  async function loadThemes() {
+  function setUser(user) {
+    state.user = user;
+    $("userBadge").textContent = user ? "👤 " + user.username : "";
+    if (user && user.appearance) Appearance.apply(user.appearance);   // restore the account's saved look
+  }
+
+  function confirmDiscard() {
+    return !state.dirty || window.confirm("You have unsaved changes. Leave without saving?");
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  // ---------------- authentication ----------------
+  function selectAuthTab(which) {
+    const login = which === "login";
+    $("tab-login").classList.toggle("active", login);
+    $("tab-signup").classList.toggle("active", !login);
+    $("login-form").classList.toggle("hidden", !login);
+    $("signup-form").classList.toggle("hidden", login);
+    setError("login-error", "");
+    setError("signup-error", "");
+  }
+
+  function showAuth(message) {
+    state.user = null;
+    $("userBadge").textContent = "";
+    showView("auth");
+    selectAuthTab("login");
+    if (message) setError("login-error", message);
+  }
+
+  async function onLogin(event) {
+    event.preventDefault();
+    setError("login-error", "");
     try {
-      const response = await fetch(API_BASE_URL + "/api/themes");
-      const data = await response.json();
-      els.themeList.innerHTML = "";
-
-      data.themes.forEach(function (theme, index) {
-        const card = document.createElement("label");
-        card.className = "theme-card" + (index === 0 ? " selected" : "");
-        card.innerHTML =
-          '<input type="radio" name="theme" value="' + theme.id + '"' +
-          (index === 0 ? " checked" : "") + ">" +
-          '<span class="theme-swatch" style="background:' + theme.primaryColor + '"></span>' +
-          '<div class="theme-info"><h3>' + theme.name + '</h3><p>' + theme.description + "</p></div>";
-
-        card.querySelector('input[type="radio"]').addEventListener("change", function () {
-          selectedTheme = theme.id;
-          document.querySelectorAll(".theme-card").forEach(function (c) {
-            c.classList.remove("selected");
-          });
-          card.classList.add("selected");
-        });
-
-        els.themeList.appendChild(card);
-      });
-
-      if (data.themes.length > 0) {
-        selectedTheme = data.themes[0].id;
-      }
+      const user = await Api.login($("loginIdentifier").value, $("loginPassword").value);
+      $("loginPassword").value = "";
+      setUser(user);
+      await openDashboard();
     } catch (err) {
-      els.themeList.innerHTML =
-        '<p class="loading-text">Could not load themes. Make sure the backend server is running:<br><code>cv_builder --server</code></p>';
+      setError("login-error", err.message);
     }
   }
 
-  async function previewCV() {
-    const documentData = buildDocumentJson();
+  async function onSignUp(event) {
+    event.preventDefault();
+    setError("signup-error", "");
+    const p1 = $("signupPassword").value;
+    if (p1 !== $("signupPassword2").value) {
+      setError("signup-error", "The two passwords do not match.");
+      return;
+    }
     try {
-      const result = await apiPost("/api/preview", {
-        document: documentData,
-        theme: selectedTheme,
-      });
-
-      if (!result.success) {
-        showStatus(result.message || "Preview failed.", "error");
-        return;
-      }
-
-      els.previewFrame.innerHTML = "";
-      const iframe = document.createElement("iframe");
-      iframe.srcdoc = result.html;
-      els.previewFrame.appendChild(iframe);
-      showStatus("Preview updated.", "success");
+      const user = await Api.signUp($("signupUsername").value, $("signupEmail").value, p1, Appearance.current());
+      $("signupPassword").value = "";
+      $("signupPassword2").value = "";
+      setUser(user);
+      showStatus("Welcome, " + user.username + "! Your account is ready.", "success");
+      await openDashboard();
     } catch (err) {
-      showStatus("Could not reach backend. Start the server with: cv_builder --server", "error");
+      setError("signup-error", err.message);
     }
   }
 
-  async function exportCV(format) {
-    const documentData = buildDocumentJson();
+  async function onLogout() {
+    if (!confirmDiscard()) return;
+    await Api.logout();
+    setDirty(false);
+    state.cvId = null;
+    showAuth();
+    showStatus("You have been logged out.", "success");
+  }
+
+  // ---------------- appearance ----------------
+  async function onToggleAppearance() {
+    const mode = Appearance.toggle();
+    if (state.user) {
+      try { await Api.setAppearance(mode); } catch (err) { /* local preference still applies */ }
+    }
+  }
+
+  // ---------------- dashboard ----------------
+  function renderCvCards(cvs) {
+    const grid = $("cv-grid");
+    grid.innerHTML = "";
+
+    if (!cvs.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      const h = document.createElement("h3");
+      h.textContent = "No CVs yet";
+      const p = document.createElement("p");
+      p.textContent = "Create a new CV from scratch, or upload one you already have.";
+      empty.appendChild(h);
+      empty.appendChild(p);
+      grid.appendChild(empty);
+      return;
+    }
+
+    cvs.forEach(function (cv) {
+      const card = document.createElement("article");
+      card.className = "cv-card";
+
+      const title = document.createElement("h3");
+      title.textContent = cv.title;
+
+      const who = document.createElement("p");
+      who.className = "cv-card-name";
+      who.textContent = cv.fullName + (cv.jobTitle ? " — " + cv.jobTitle : "");
+
+      const meta = document.createElement("p");
+      meta.className = "muted small";
+      const themeName = (state.themes.find(function (t) { return t.id === cv.theme; }) || {}).name || cv.theme;
+      meta.textContent = themeName + " theme · updated " + formatDate(cv.updatedAt);
+
+      const actions = document.createElement("div");
+      actions.className = "cv-card-actions";
+
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "btn btn-accent btn-small";
+      edit.textContent = "Edit";
+      edit.addEventListener("click", function () { openCv(cv.id); });
+
+      const dup = document.createElement("button");
+      dup.type = "button";
+      dup.className = "btn btn-secondary btn-small";
+      dup.textContent = "Duplicate";
+      dup.addEventListener("click", function () { duplicateCv(cv.id); });
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn btn-danger btn-small";
+      del.textContent = "Delete";
+      del.addEventListener("click", function () { deleteCv(cv); });
+
+      actions.appendChild(edit);
+      actions.appendChild(dup);
+      actions.appendChild(del);
+
+      card.appendChild(title);
+      card.appendChild(who);
+      card.appendChild(meta);
+      card.appendChild(actions);
+      grid.appendChild(card);
+    });
+  }
+
+  async function openDashboard() {
+    showView("dashboard");
+    const grid = $("cv-grid");
+    grid.innerHTML = '<p class="loading-text">Loading your CVs...</p>';
     try {
-      const result = await apiPost("/api/export", {
-        document: documentData,
-        theme: selectedTheme,
-        format: format,
-      });
-
-      if (!result.success) {
-        showStatus(result.message || "Export failed.", "error");
-        return;
+      await ensureThemes();
+      renderCvCards(await Api.listCvs());
+    } catch (err) {
+      if (err.status !== 401) {
+        grid.innerHTML = "";
+        const p = document.createElement("p");
+        p.className = "form-error";
+        p.textContent = err.message;
+        grid.appendChild(p);
       }
+    }
+  }
 
+  async function deleteCv(cv) {
+    if (!window.confirm('Delete "' + cv.title + '"? This cannot be undone.')) return;
+    try {
+      await Api.deleteCv(cv.id);
+      showStatus("CV deleted.", "success");
+      await openDashboard();
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  async function duplicateCv(id) {
+    try {
+      const cv = await Api.getCv(id);
+      await Api.createCv(cv.title + " (copy)", cv.theme, cv.document);
+      showStatus("CV duplicated.", "success");
+      await openDashboard();
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  // ---------------- editor flow ----------------
+  async function ensureThemes() {
+    if (state.themesLoaded) return;
+    try {
+      state.themes = await Api.themes();
+      state.themesLoaded = true;
+      Editor.renderThemes(state.themes);
+    } catch (err) {
+      Editor.showThemeError(err.message);
+      throw err;
+    }
+  }
+
+  function openEditor(cvId, title, doc, theme, dirty) {
+    state.cvId = cvId;
+    $("cvTitle").value = title || "";
+    Editor.load(doc, theme);
+    setDirty(!!dirty);
+    showView("editor");
+  }
+
+  function newCv() {
+    openEditor(null, "", { sections: [] }, state.themes.length ? state.themes[0].id : "classic", false);
+  }
+
+  async function openCv(id) {
+    try {
+      await ensureThemes();
+      const cv = await Api.getCv(id);
+      openEditor(cv.id, cv.title, cv.document, cv.theme, false);
+      previewCv(true);
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  async function saveCv() {
+    const doc = Editor.getDocument();
+    const title = $("cvTitle").value.trim();
+    try {
+      let cv;
+      if (state.cvId) cv = await Api.updateCv(state.cvId, title, Editor.getTheme(), doc);
+      else cv = await Api.createCv(title, Editor.getTheme(), doc);
+      state.cvId = cv.id;
+      $("cvTitle").value = cv.title;
+      setDirty(false);
+      showStatus("Saved to your account.", "success");
+    } catch (err) {
+      showStatus(err.message, "error");
+    }
+  }
+
+  async function backToDashboard() {
+    if (!confirmDiscard()) return;
+    setDirty(false);
+    await openDashboard();
+  }
+
+  async function previewCv(quiet) {
+    try {
+      Editor.showPreview(await Api.preview(Editor.getDocument(), Editor.getTheme()));
+      if (!quiet) showStatus("Preview updated.", "success");
+    } catch (err) {
+      if (!quiet) showStatus(err.message, "error");
+    }
+  }
+
+  async function exportCv(format) {
+    try {
+      const result = await Api.exportCv(Editor.getDocument(), Editor.getTheme(), format);
       let blob;
-      if (format === "pdf" && result.contentBase64) {
+      if (result.contentBase64) {
         const binary = atob(result.contentBase64);
         const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         blob = new Blob([bytes], { type: result.mimeType });
       } else {
         blob = new Blob([result.content], { type: result.mimeType });
       }
-
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = result.filename;
-      link.click();
-      URL.revokeObjectURL(url);
-
+      downloadBlob(blob, result.filename);
       showStatus("Exported " + result.filename, "success");
     } catch (err) {
-      showStatus("Could not reach backend. Start the server with: cv_builder --server", "error");
+      showStatus(err.message, "error");
     }
   }
 
-  function handlePhotoToggle() {
-    if (els.usePhoto.checked) {
-      els.photoUploadArea.classList.remove("hidden");
-    } else {
-      els.photoUploadArea.classList.add("hidden");
-      photoData = null;
-      photoMimeType = null;
-      els.photoPreview.classList.add("hidden");
-      els.photoInput.value = "";
-    }
-  }
-
-  function handlePhotoSelect(event) {
+  // ---------------- upload an existing CV ----------------
+  function onUploadChosen(event) {
     const file = event.target.files[0];
+    event.target.value = "";
     if (!file) return;
 
+    if (/\.(pdf|docx?|odt|rtf|pages)$/i.test(file.name)) {
+      showStatus("PDF and Word files can't be read. Upload a .json CV exported from this app, or a .txt / .md version.", "error");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      showStatus("That file is too large (limit 2 MB).", "error");
+      return;
+    }
+
     const reader = new FileReader();
-    reader.onload = function (e) {
-      const dataUrl = e.target.result;
-      const commaIndex = dataUrl.indexOf(",");
-      photoMimeType = dataUrl.substring(5, dataUrl.indexOf(";"));
-      photoData = dataUrl.substring(commaIndex + 1);
-      els.photoPreviewImg.src = dataUrl;
-      els.photoPreview.classList.remove("hidden");
+    reader.onload = async function () {
+      try {
+        await ensureThemes();
+        const doc = await Api.importCv(file.name, String(reader.result));
+        const baseTitle = file.name.replace(/\.[^.]+$/, "");
+        openEditor(null, baseTitle, doc, state.themes[0] ? state.themes[0].id : "classic", true);
+        previewCv(true);
+        showStatus("CV imported. Review it, make your changes, then press Save.", "success");
+      } catch (err) {
+        showStatus(err.message, "error");
+      }
     };
-    reader.readAsDataURL(file);
+    reader.onerror = function () { showStatus("Could not read that file.", "error"); };
+    reader.readAsText(file);
   }
 
-  function handleRemovePhoto() {
-    photoData = null;
-    photoMimeType = null;
-    els.photoInput.value = "";
-    els.photoPreview.classList.add("hidden");
+  // ---------------- start-up ----------------
+  async function start() {
+    Appearance.init();
+    Editor.init(function () { setDirty(true); });
+
+    $("tab-login").addEventListener("click", function () { selectAuthTab("login"); });
+    $("tab-signup").addEventListener("click", function () { selectAuthTab("signup"); });
+    $("login-form").addEventListener("submit", onLogin);
+    $("signup-form").addEventListener("submit", onSignUp);
+    $("logoutBtn").addEventListener("click", onLogout);
+    $("appearanceToggle").addEventListener("click", onToggleAppearance);
+
+    $("newCvBtn").addEventListener("click", newCv);
+    $("uploadCvBtn").addEventListener("click", function () { $("uploadCvInput").click(); });
+    $("uploadCvInput").addEventListener("change", onUploadChosen);
+
+    $("backBtn").addEventListener("click", backToDashboard);
+    $("saveBtn").addEventListener("click", saveCv);
+    $("cvTitle").addEventListener("input", function () { setDirty(true); });
+    $("previewBtn").addEventListener("click", function () { previewCv(false); });
+    $("exportHtmlBtn").addEventListener("click", function () { exportCv("html"); });
+    $("exportPdfBtn").addEventListener("click", function () { exportCv("pdf"); });
+    $("exportJsonBtn").addEventListener("click", function () { exportCv("json"); });
+
+    window.addEventListener("beforeunload", function (event) {
+      if (state.dirty) { event.preventDefault(); event.returnValue = ""; }
+    });
+    document.addEventListener("keydown", function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && !views.editor.classList.contains("hidden")) {
+        event.preventDefault();
+        saveCv();
+      }
+    });
+
+    // Session expired / revoked while using the app.
+    Api.setUnauthorizedHandler(function () {
+      setDirty(false);
+      showAuth("Your session has expired. Please log in again.");
+    });
+
+    // Returning visitor: a saved token restores the session after
+    // closing the tab, logging out of the OS, or turning off the computer.
+    if (Api.hasToken()) {
+      try {
+        setUser(await Api.me());
+        await openDashboard();
+        return;
+      } catch (err) {
+        if (err.status === 0) {          // backend not running
+          showAuth(err.message);
+          return;
+        }
+        if (err.status === 401) return;   // handler already showed the login screen
+      }
+    }
+    showAuth();
   }
 
-  document.getElementById("addExperience").addEventListener("click", function () {
-    addEntryFromTemplate(els.experienceList, els.experienceTemplate);
-  });
-  document.getElementById("addEducation").addEventListener("click", function () {
-    addEntryFromTemplate(els.educationList, els.educationTemplate);
-  });
-  document.getElementById("addProject").addEventListener("click", function () {
-    addEntryFromTemplate(els.projectsList, els.projectTemplate);
-  });
-
-  document.getElementById("previewBtn").addEventListener("click", previewCV);
-  document.getElementById("exportHtmlBtn").addEventListener("click", function () { exportCV("html"); });
-  document.getElementById("exportPdfBtn").addEventListener("click", function () { exportCV("pdf"); });
-
-  els.usePhoto.addEventListener("change", handlePhotoToggle);
-  els.photoInput.addEventListener("change", handlePhotoSelect);
-  els.removePhoto.addEventListener("click", handleRemovePhoto);
-
-  addEntryFromTemplate(els.experienceList, els.experienceTemplate);
-  addEntryFromTemplate(els.educationList, els.educationTemplate);
-  loadThemes();
+  start();
 })();

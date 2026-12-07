@@ -1,0 +1,6 @@
+obj/
+cv_builder
+cv_builder.exe
+data/
+*.tmp
+__cv_export_temp.*

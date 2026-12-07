@@ -1,6 +1,7 @@
 #include "HttpServer.h"
 #include <iostream>
 #include <sstream>
+#include <cctype>
 #include <cstring>
 
 #ifdef _WIN32
@@ -15,10 +16,35 @@ constexpr socket_t kInvalidSocket = INVALID_SOCKET;
 #else
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <sys/time.h>
 #include <unistd.h>
 using socket_t = int;
 constexpr socket_t kInvalidSocket = -1;
 #endif
+
+namespace {
+
+constexpr std::size_t kMaxRequestBytes = 30u * 1024u * 1024u;   // 30 MB (photos are base64 in JSON)
+
+const char* statusText(int code) {
+    switch (code) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 204: return "No Content";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 429: return "Too Many Requests";
+        case 500: return "Internal Server Error";
+        case 507: return "Insufficient Storage";
+        default:  return "OK";
+    }
+}
+
+} // namespace
 
 HttpServer::HttpServer(int port)
     : port_(port), serverSocket_(static_cast<int>(kInvalidSocket)), running_(false) {}
@@ -84,49 +110,69 @@ void HttpServer::cleanupSocket() {
 
 HttpRequest HttpServer::parseRequest(const std::string& raw) const {
     HttpRequest request;
-    std::istringstream stream(raw);
+    const std::size_t headerEnd = raw.find("\r\n\r\n");
+    const std::string head = raw.substr(0, headerEnd == std::string::npos ? raw.size() : headerEnd);
+
+    std::istringstream stream(head);
     std::string requestLine;
     if (!std::getline(stream, requestLine)) {
         return request;
     }
-
     if (!requestLine.empty() && requestLine.back() == '\r') {
         requestLine.pop_back();
     }
 
     std::istringstream lineStream(requestLine);
     lineStream >> request.method >> request.path;
+    const std::size_t q = request.path.find('?');
+    if (q != std::string::npos) {
+        request.path.erase(q);
+    }
 
     std::string headerLine;
-    int contentLength = 0;
     while (std::getline(stream, headerLine)) {
         if (!headerLine.empty() && headerLine.back() == '\r') {
             headerLine.pop_back();
         }
-        if (headerLine.empty()) {
-            break;
+        const std::size_t colon = headerLine.find(':');
+        if (colon == std::string::npos) {
+            continue;
         }
-        if (headerLine.rfind("Content-Length:", 0) == 0) {
-            contentLength = std::stoi(headerLine.substr(15));
+        std::string name = headerLine.substr(0, colon);
+        for (char& c : name) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
+        std::size_t vs = colon + 1;
+        while (vs < headerLine.size() && (headerLine[vs] == ' ' || headerLine[vs] == '\t')) {
+            ++vs;
+        }
+        request.headers[name] = headerLine.substr(vs);
     }
 
-    if (contentLength > 0) {
-        request.body.resize(static_cast<std::size_t>(contentLength));
-        stream.read(&request.body[0], contentLength);
+    if (headerEnd != std::string::npos) {
+        request.body = raw.substr(headerEnd + 4);
+        auto it = request.headers.find("content-length");
+        if (it != request.headers.end()) {
+            try {
+                const std::size_t len = static_cast<std::size_t>(std::stoull(it->second));
+                if (request.body.size() > len) {
+                    request.body.resize(len);
+                }
+            } catch (const std::exception&) {
+            }
+        }
     }
-
     return request;
 }
 
 std::string HttpServer::buildResponse(const HttpResponse& response) const {
     std::ostringstream out;
-    out << "HTTP/1.1 " << response.statusCode << " OK\r\n";
+    out << "HTTP/1.1 " << response.statusCode << " " << statusText(response.statusCode) << "\r\n";
     out << "Content-Type: " << response.contentType << "\r\n";
     out << "Content-Length: " << response.body.size() << "\r\n";
     out << "Access-Control-Allow-Origin: *\r\n";
-    out << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
-    out << "Access-Control-Allow-Headers: Content-Type\r\n";
+    out << "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n";
+    out << "Access-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Max-Age: 600\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";
     out << "Connection: close\r\n";
     out << "\r\n";
     out << response.body;
@@ -141,6 +187,9 @@ std::string HttpServer::recvFullRequest(int clientSocket) const {
     long long bodyStart = -1;
 
     while (true) {
+        if (raw.size() > kMaxRequestBytes) {
+            break;   // refuse absurdly large requests
+        }
 #ifdef _WIN32
         int received = recv(static_cast<socket_t>(clientSocket), buffer, sizeof(buffer), 0);
 #else
@@ -203,6 +252,18 @@ void HttpServer::sendAll(int clientSocket, const std::string& data) const {
 }
 
 void HttpServer::handleClient(int clientSocket) {
+    // Browsers open speculative idle connections; without a receive timeout
+    // one of them would block this single-threaded server forever.
+#ifdef _WIN32
+    DWORD timeoutMs = 10000;
+    setsockopt(static_cast<socket_t>(clientSocket), SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&timeoutMs), sizeof(timeoutMs));
+#else
+    timeval tv{};
+    tv.tv_sec = 10;
+    tv.tv_usec = 0;
+    setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
     std::string raw = recvFullRequest(clientSocket);
 
     if (raw.empty()) {
@@ -241,7 +302,7 @@ void HttpServer::run() {
 
     running_ = true;
     std::cout << "[HttpServer] JSON API listening on http://localhost:" << port_ << "\n";
-    std::cout << "[HttpServer] Endpoints: GET /api/themes, POST /api/export, POST /api/preview\n";
+    std::cout << "[HttpServer] Press Ctrl+C to stop.\n";
 
     while (running_) {
         sockaddr_in clientAddr{};

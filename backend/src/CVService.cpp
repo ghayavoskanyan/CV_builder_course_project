@@ -1,7 +1,6 @@
 #include "CVService.h"
 #include "TemplateFactory.h"
-#include "HTMLRenderStrategy.h"
-#include "PDFRenderStrategy.h"
+#include "RenderStrategyFactory.h"
 #include "JsonSerializer.h"
 #include "Base64.h"
 #include <fstream>
@@ -48,8 +47,8 @@ CVService::ExportResult CVService::exportDocument(
     }
 
     const std::string fmt = toLowerCopy(format);
-    if (fmt != "html" && fmt != "pdf") {
-        result.message = "Unknown format: " + format + ". Use 'html' or 'pdf'.";
+    if (!RenderStrategyFactory::isValidFormat(fmt)) {
+        result.message = "Unknown format: " + format + ". Use 'html', 'pdf' or 'json'.";
         return result;
     }
 
@@ -58,29 +57,11 @@ CVService::ExportResult CVService::exportDocument(
 
     const std::string baseName = sanitizeFilename(document.getFullName());
 
-    if (fmt == "html") {
-        auto strategy = std::make_shared<HTMLRenderStrategy>();
-        auto templ = TemplateFactory::create(themeId, strategy);
-        if (!templ) {
-            result.message = "Failed to create template.";
-            return result;
-        }
-
-        result.content = templ->renderToString(sorted);
-        if (result.content.empty()) {
-            result.message = "Export failed: document must have a name and at least one section.";
-            return result;
-        }
-
-        result.filename = baseName + "_cv.html";
-        result.mimeType = "text/html";
-        result.success = true;
-        return result;
-    }
-
-    auto strategy = std::make_shared<PDFRenderStrategy>();
+    // Factory Pattern: the format id selects the Strategy, the theme id
+    // selects the Template; CVService names no concrete class.
+    auto strategy = RenderStrategyFactory::create(fmt);
     auto templ = TemplateFactory::create(themeId, strategy);
-    if (!templ) {
+    if (!strategy || !templ) {
         result.message = "Failed to create template.";
         return result;
     }
@@ -91,9 +72,17 @@ CVService::ExportResult CVService::exportDocument(
         return result;
     }
 
-    PDFRenderStrategy pdfStrategy;
+    result.mimeType = RenderStrategyFactory::mimeTypeFor(fmt);
+    result.filename = baseName + "_cv" + strategy->getFileExtension();
+
+    if (fmt != "pdf") {
+        result.content = markup;     // html / json are plain text
+        result.success = true;
+        return result;
+    }
+
     const std::string tempPath = "__cv_export_temp.pdf";
-    if (!pdfStrategy.save(markup, tempPath)) {
+    if (!strategy->save(markup, tempPath)) {
         result.message = "PDF generation failed.";
         return result;
     }
@@ -109,8 +98,6 @@ CVService::ExportResult CVService::exportDocument(
     std::remove(tempPath.c_str());
 
     result.contentBase64 = Base64::encode(pdfBytes);
-    result.filename = baseName + "_cv.pdf";
-    result.mimeType = "application/pdf";
     result.success = true;
     return result;
 }

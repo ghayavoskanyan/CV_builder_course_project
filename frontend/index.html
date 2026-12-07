@@ -1,20 +1,112 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CV Builder</title>
+  <script>
+    // Apply the saved appearance before first paint (prevents a light flash in dark mode).
+    (function () {
+      try {
+        var m = localStorage.getItem("cvb_appearance");
+        if (!m && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) m = "dark";
+        document.documentElement.setAttribute("data-theme", m === "dark" ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
   <header class="app-header">
-    <h1>CV Builder</h1>
-    <p class="subtitle">Create your resume, pick a theme, and export to HTML or PDF</p>
+    <div class="header-left">
+      <h1>CV Builder</h1>
+      <p class="subtitle">Create your resume, save it to your account, and export it anywhere</p>
+    </div>
+    <div class="header-right">
+      <span id="userBadge" class="user-badge hidden"></span>
+      <button type="button" id="appearanceToggle" class="btn btn-ghost" aria-pressed="false">🌙 Dark mode</button>
+      <button type="button" id="logoutBtn" class="btn btn-ghost hidden">Log out</button>
+    </div>
   </header>
 
-  <main class="app-layout">
-    <section class="editor-panel">
-      <form id="cv-form" class="cv-form">
+  <div id="status-message" class="status-message toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- ============ AUTH ============ -->
+  <main id="view-auth" class="view hidden">
+    <div class="auth-card">
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="tab-login" class="auth-tab active" role="tab">Log in</button>
+        <button type="button" id="tab-signup" class="auth-tab" role="tab">Sign up</button>
+      </div>
+
+      <form id="login-form" class="auth-form" autocomplete="on">
+        <div class="field-row">
+          <label for="loginIdentifier">Username or email</label>
+          <input type="text" id="loginIdentifier" autocomplete="username" required>
+        </div>
+        <div class="field-row">
+          <label for="loginPassword">Password</label>
+          <input type="password" id="loginPassword" autocomplete="current-password" required>
+        </div>
+        <p id="login-error" class="form-error hidden" role="alert"></p>
+        <button type="submit" class="btn btn-accent btn-block">Log in</button>
+        <p class="auth-hint">New here? Use the <b>Sign up</b> tab to create an account.</p>
+      </form>
+
+      <form id="signup-form" class="auth-form hidden" autocomplete="on">
+        <div class="field-row">
+          <label for="signupUsername">Username</label>
+          <input type="text" id="signupUsername" autocomplete="username" required minlength="3" maxlength="32"
+                 placeholder="jane_doe">
+        </div>
+        <div class="field-row">
+          <label for="signupEmail">Email</label>
+          <input type="email" id="signupEmail" autocomplete="email" required placeholder="jane@example.com">
+        </div>
+        <div class="field-row">
+          <label for="signupPassword">Password <span class="optional">(min. 8 characters)</span></label>
+          <input type="password" id="signupPassword" autocomplete="new-password" required minlength="8">
+        </div>
+        <div class="field-row">
+          <label for="signupPassword2">Repeat password</label>
+          <input type="password" id="signupPassword2" autocomplete="new-password" required minlength="8">
+        </div>
+        <p id="signup-error" class="form-error hidden" role="alert"></p>
+        <button type="submit" class="btn btn-accent btn-block">Create account</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- ============ DASHBOARD ============ -->
+  <main id="view-dashboard" class="view hidden">
+    <div class="dashboard-head">
+      <div>
+        <h2>My CVs</h2>
+        <p class="muted">Everything you save is stored in your account — log in from anywhere to continue editing.</p>
+      </div>
+      <div class="dashboard-actions">
+        <button type="button" id="newCvBtn" class="btn btn-accent">+ New CV</button>
+        <button type="button" id="uploadCvBtn" class="btn btn-secondary">⬆ Upload a CV</button>
+        <input type="file" id="uploadCvInput" class="hidden" accept=".json,.txt,.md,.text,application/json,text/plain,text/markdown">
+      </div>
+    </div>
+    <p class="muted upload-note">Upload accepts a <code>.json</code> CV exported from this app, or a plain-text / Markdown CV
+      (<code>.txt</code>, <code>.md</code>) with headings like Summary, Experience, Education, Skills, Projects.</p>
+    <div id="cv-grid" class="cv-grid"></div>
+  </main>
+
+  <!-- ============ EDITOR ============ -->
+  <main id="view-editor" class="view hidden">
+    <div class="editor-bar">
+      <button type="button" id="backBtn" class="btn btn-secondary">← My CVs</button>
+      <input type="text" id="cvTitle" class="cv-title-input" maxlength="100" placeholder="CV title (e.g. Backend Engineer CV)" aria-label="CV title">
+      <span id="dirtyBadge" class="dirty-badge hidden">Unsaved changes</span>
+      <button type="button" id="saveBtn" class="btn btn-accent">💾 Save</button>
+    </div>
+
+    <div class="app-layout">
+      <section class="editor-panel">
+        <form id="cv-form" class="cv-form">
         <fieldset class="form-section">
           <legend>Personal Information</legend>
           <div class="field-row">
@@ -87,32 +179,38 @@
           <div id="projects-list" class="entry-list"></div>
           <button type="button" id="addProject" class="btn btn-secondary">+ Add Project</button>
         </fieldset>
+
+        <fieldset class="form-section">
+          <legend>Additional Sections <span class="optional">(languages, certifications, custom…)</span></legend>
+          <div id="extra-list" class="entry-list"></div>
+          <button type="button" id="addExtra" class="btn btn-secondary">+ Add Section</button>
+        </fieldset>
       </form>
-    </section>
-
-    <aside class="sidebar-panel">
-      <section class="sidebar-section">
-        <h2>Choose Theme</h2>
-        <div id="theme-list" class="theme-list">
-          <p class="loading-text">Loading themes...</p>
-        </div>
       </section>
 
-      <section class="sidebar-section actions">
-        <button type="button" id="previewBtn" class="btn btn-primary">Preview CV</button>
-        <button type="button" id="exportHtmlBtn" class="btn btn-accent">Export HTML</button>
-        <button type="button" id="exportPdfBtn" class="btn btn-accent">Export PDF</button>
-      </section>
+      <aside class="sidebar-panel">
+        <section class="sidebar-section">
+          <h2>Choose Theme</h2>
+          <div id="theme-list" class="theme-list">
+            <p class="loading-text">Loading themes...</p>
+          </div>
+        </section>
 
-      <section class="sidebar-section">
-        <h2>Live Preview</h2>
-        <div id="preview-frame" class="preview-frame">
-          <p class="preview-placeholder">Fill in your details and click Preview to see your CV.</p>
-        </div>
-      </section>
+        <section class="sidebar-section actions">
+          <button type="button" id="previewBtn" class="btn btn-primary">Preview CV</button>
+          <button type="button" id="exportHtmlBtn" class="btn btn-accent">Export HTML</button>
+          <button type="button" id="exportPdfBtn" class="btn btn-accent">Export PDF</button>
+          <button type="button" id="exportJsonBtn" class="btn btn-secondary btn-block">Download JSON backup</button>
+        </section>
 
-      <div id="status-message" class="status-message hidden" role="status"></div>
-    </aside>
+        <section class="sidebar-section">
+          <h2>Live Preview</h2>
+          <div id="preview-frame" class="preview-frame">
+            <p class="preview-placeholder">Fill in your details and click Preview to see your CV.</p>
+          </div>
+        </section>
+      </aside>
+    </div>
   </main>
 
   <template id="experience-template">
@@ -177,7 +275,24 @@
     </div>
   </template>
 
+  <template id="extra-template">
+    <div class="entry-card">
+      <div class="field-row">
+        <label>Section title</label>
+        <input type="text" data-field="title" placeholder="Languages">
+      </div>
+      <div class="field-row">
+        <label>Items (one per line)</label>
+        <textarea data-field="lines" rows="3" placeholder="English – Fluent"></textarea>
+      </div>
+      <button type="button" class="btn btn-danger btn-small remove-entry">Remove</button>
+    </div>
+  </template>
+
   <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/appearance.js"></script>
+  <script src="js/editor.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

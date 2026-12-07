@@ -10,7 +10,8 @@ void printUsage() {
               << "Usage:\n"
               << "  cv_builder              Run interactive CLI mode\n"
               << "  cv_builder --server     Start JSON API server on port 8080\n"
-              << "  cv_builder --server PORT  Start JSON API server on custom port\n";
+              << "  cv_builder --server PORT  Start JSON API server on custom port\n"
+              << "  cv_builder --server [PORT] --data DIR   Store accounts/CVs in DIR (default: ./data)\n";
 }
 
 } // namespace
@@ -30,16 +31,23 @@ int main(int argc, char* argv[]) {
 
     if (arg1 == "--server" || arg1 == "--api") {
         int port = 8080;
-        if (argc >= 3) {
-            try {
-                port = std::stoi(argv[2]);
-            } catch (const std::exception&) {
-                std::cerr << "Invalid port number.\n";
-                return 1;
+        std::string dataDir = "data";
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--data" && i + 1 < argc) {
+                dataDir = argv[++i];
+            } else {
+                try {
+                    port = std::stoi(a);
+                } catch (const std::exception&) {
+                    std::cerr << "Invalid argument: " << a << "\n";
+                    return 1;
+                }
             }
         }
 
-        ApiController controller;
+        std::cout << "[CV Builder] Data directory: " << dataDir << "\n";
+        ApiController controller(dataDir);
         controller.startServer(port);
         return 0;
     }

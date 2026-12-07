@@ -2,12 +2,14 @@
 #define HTTP_SERVER_H
 
 #include <functional>
+#include <map>
 #include <string>
 
 struct HttpRequest {
     std::string method;
-    std::string path;
+    std::string path;                                 // without query string
     std::string body;
+    std::map<std::string, std::string> headers;       // header names lower-cased
 };
 
 struct HttpResponse {
